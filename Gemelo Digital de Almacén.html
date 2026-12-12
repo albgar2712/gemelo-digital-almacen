@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Gemelo Digital de Almacén</title>
+<meta name="claude:search" content="Gemelo digital de un centro de distribución: editor 2D de racks y muelles, simulación de picking con mapa de calor, KPIs comparativos entre escenario base y simulado y un copiloto logístico con modo local o API de Claude. Similar a un WMS o torre de control logística.">
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.24.7/babel.min.js"></script>
+<style>
+:root{color-scheme:dark;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{background:#0a0f1a;color:#d6deeb;font-family:'Barlow',system-ui,sans-serif;margin:0}
+.num{font-family:'Barlow Condensed','Arial Narrow',sans-serif;font-variant-numeric:tabular-nums}
+::-webkit-scrollbar{width:6px}::-webkit-scrollbar-thumb{background:#26344d;border-radius:3px}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #f5a524;outline-offset:1px}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const {useState,useEffect,useRef,useMemo}=React;
+/* ===== DOMINIO: constantes ===== */
+const W=26,H=22,CS=24,M=2.5,L=3.5;
+const DEM={A:10,B:3,C:1};
+const CAPT={'0':0,'2':2,'4':4,'6':6,'9':9};
+const AIS=[30,29,28,27,26,25];
+const FC={FOOD:'#22c55e','NO FOOD':'#eab308',MERCHANT:'#3b82f6'};
+const ROT={A:'Alta rotación (A)',B:'Media rotación (B)',C:'Baja rotación (C)'};
+const CC={A:'#f5a524',B:'#38bdf8',C:'#64748b'};
+const STRAT={
+ discreto:{n:'Picking discreto',f:.62,wait:0},
+ batch:{n:'Batch picking',f:.46,wait:3},
+ wave:{n:'Wave picking',f:.40,wait:7},
+ cross:{n:'Cross-docking',f:.43,wait:0}
+};
+let _u=1000;const uid=()=>++_u;
+const idx=(x,y)=>y*W+x,NB=[[1,0],[-1,0],[0,1],[0,-1]];
+const cells=it=>{const o=[];for(let y=it.y;y<it.y+it.h;y++)for(let x=it.x;x<it.x+it.w;x++)o.push(idx(x,y));return o};
+const pct=(n,o)=>o?(n-o)/o*100:0;
+const sg=v=>(v>0?'+':'')+v.toFixed(1)+'%';
+function rng(s){return()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+
+/* ===== ESTADO INICIAL: bodega real, pasillos 30→25, túnel central, 2 capas ===== */
+function initial(){
+ const r=rng(11),items=[];let id=1;
+ const add=(t,x,y,w,h,e={})=>items.push({id:id++,t,x,y,w,h,...e});
+ [2,5,8,11,14].forEach(x=>{add('rec',x,0,2,1);add('des',x,20,2,2)});
+ add('pick',20,2,6,10);add('stg',20,13,6,4);add('esp',19,20,6,2);add('blk',3,12,4,6);
+ const F='FOOD',N='NO FOOD',MC='MERCHANT',R=(n,t)=>Array(n).fill(t);
+ const face=(a,sd,up,lo,fu,fl,hu,hl)=>{const k=30-a,x=(sd==='I'?1:3)+3*k;
+  [[up,2,fu,hu],[lo,13,fl,hl]].forEach(([ls,y0,fm,hf])=>ls.forEach((tp,i)=>{
+   const p=r(),c=p<.2?'A':p<.5?'B':'C';
+   add('rack',x,y0+i,1,1,{aisle:a,side:sd,tp,fam:fm,zf:fm,hf,hz:hf,off:a===25,fill:.45+r()*.5,hfill:.5+r()*.45,c,sku:'SKU-'+(100+Math.floor(r()*800))})}))};
+ face(30,'I',[...R(10,'2'),'0','0'],[],N,N,MC,MC);face(30,'P',R(8,'2'),[],N,N,MC,MC);
+ face(29,'I',R(8,'2'),[],N,N,F,F);face(29,'P',[...R(3,'6'),...R(5,'2')],[],N,N,MC,MC);
+ face(28,'I',R(8,'9'),[],N,N,N,F);face(28,'P',R(10,'9'),['2',...R(4,'9')],N,N,N,F);
+ face(27,'I',R(10,'9'),R(5,'9'),N,F,N,F);face(27,'P',R(10,'9'),R(5,'9'),F,F,N,F);
+ face(26,'I',[...R(2,'6'),...R(8,'9')],R(5,'9'),F,F,N,F);face(26,'P',R(10,'9'),[...R(4,'6'),'2'],F,F,F,F);
+ face(25,'I',R(10,'2'),R(5,'2'),F,F,F,F);face(25,'P',R(11,'2'),R(5,'2'),F,F,F,F);
+ return{items,strategy:'discreto',ops:8};
+}
+function caps(st){const c={pF:0,pN:0,hM:0,hF:0,hN:0,off:0};st.items.forEach(i=>{if(i.t!=='rack')return;const p=CAPT[i.tp];i.zf==='FOOD'?c.pF+=p:c.pN+=p;if(i.off)c.off+=12;else if(i.hf==='MERCHANT')c.hM+=12;else if(i.hf==='FOOD')c.hF+=12;else c.hN+=12});return c}
+
+/* ===== MOTOR DE SIMULACIÓN ===== */
+function bfs(bl,src){
+ const d=new Int16Array(W*H).fill(-1),p=new Int16Array(W*H).fill(-1),q=[];
+ src.forEach(i=>{d[i]=0;q.push(i)});
+ for(let h=0;h<q.length;h++){const c=q[h],x=c%W,y=(c/W)|0;
+  for(const[a,b]of NB){const nx=x+a,ny=y+b;if(nx<0||ny<0||nx>=W||ny>=H)continue;const n=idx(nx,ny);if(bl[n]||d[n]>=0)continue;d[n]=d[c]+1;p[n]=c;q.push(n)}}
+ return{d,p};
+}
+function analyze(st){
+ const{items,strategy,ops}=st,bl=new Uint8Array(W*H),pk=[],rc=[];
+ items.forEach(it=>{if(it.t==='rack'||it.t==='blk')cells(it).forEach(c=>bl[c]=1);if(it.t==='pick')pk.push(...cells(it));if(it.t==='rec')rc.push(...cells(it))});
+ const P=bfs(bl,pk),R=bfs(bl,rc),alerts=[],S=STRAT[strategy];
+ let cap=0,used=0,seg=0;
+ const info=items.filter(i=>i.t==='rack').map(r=>{
+  cap+=CAPT[r.tp];used+=CAPT[r.tp]*r.fill;if(r.fam!==r.zf||(r.hz&&r.hf!==r.hz))seg++;
+  let best=-1,bd=1e9;
+  cells(r).forEach(c=>{const x=c%W,y=(c/W)|0;NB.forEach(([a,b])=>{const nx=x+a,ny=y+b;if(nx<0||ny<0||nx>=W||ny>=H)return;const n=idx(nx,ny);if(bl[n]||P.d[n]<0)return;if(P.d[n]<bd){bd=P.d[n];best=n}})});
+  return{r,cell:best,d:best<0?null:(bd+1)*M,w:best<0||r.tp==='0'?0:DEM[r.c]};
+ });
+ const Wt=info.reduce((s,i)=>s+i.w,0),dMean=Wt?info.reduce((s,i)=>s+i.w*(i.d||0),0)/Wt:0;
+ const hs=info.filter(i=>!i.r.off).length||1,hr=info.filter(i=>!i.r.off&&i.d!=null),rd=hr.length?hr.reduce((a,i)=>a+i.d,0)/hr.length:0;
+ const load=new Float32Array(W*H),lF=new Float32Array(W*H),lN=new Float32Array(W*H);
+ const add=(c0,wt,fam,par,dd)=>{for(let c=c0;c>=0&&dd[c]>0;c=par[c]){load[c]+=wt;(fam==='FOOD'?lF:lN)[c]+=wt}};
+ info.forEach(i=>{if(i.w<=0)return;add(i.cell,i.w,i.r.fam,P.p,P.d);if(!i.r.off&&R.d[i.cell]>=0)add(i.cell,.35*Wt/hs,i.r.fam,R.p,R.d)});
+ const eff=new Float32Array(W*H),hot=Array(6).fill(0);let hotN=0,tHot=0,tf=0,tn=0;
+ for(let c=0;c<W*H;c++){if(!load[c])continue;const x=c%W,y=(c/W)|0;
+  let nw=0;NB.forEach(([a,b])=>{const nx=x+a,ny=y+b;if(nx>=0&&ny>=0&&nx<W&&ny<H&&!bl[idx(nx,ny)])nw++});
+  eff[c]=(load[c]/(Wt*1.35||1))*(nw<=2?2.2:1)*(ops/8);
+  const tun=y===12&&x>=7&&x<=17;if(tun){tf+=lF[c];tn+=lN[c]}
+  if(eff[c]>.34){hotN++;if(tun)tHot++;else if(x<=17&&(x-2)%3===0)hot[(x-2)/3]++}}
+ const dist=2*dMean*L*S.f,cong=1+.03*Math.min(12,hotN),travel=dist/72*cong;
+ const cycle=travel+L*.6+2+S.wait,prod=ops*60*L/(travel+L*.6)*.85;
+ const occ=cap?used/cap*(strategy==='cross'?.93:1)*100:0;
+ const es=items.find(i=>i.t==='esp');if(!es)alerts.push({s:'crit',m:'Falta la jaula de ESPECIALES (11 vapers + 33 cigarros).'});else{const n=items.filter(i=>i.t==='rack'&&i.x>=es.x-1&&i.x<=es.x+es.w&&i.y>=es.y-1&&i.y<=es.y+es.h).length;if(n)alerts.push({s:'crit',m:`Seguridad de ESPECIALES: ${n} módulos de rack pegados a la jaula.`})}
+ if(!pk.length)alerts.push({s:'crit',m:'No hay zona de picking/packing: las distancias no pueden calcularse.'});
+ if(seg)alerts.push({s:'crit',m:`${seg} módulos violan la segregación FOOD / NO FOOD / MERCHANT (familia distinta a su zona).`});
+ hot.forEach((n,k)=>{if(n>0)alerts.push({s:n>=3?'crit':'warn',m:`Congestión en pasillo ${30-k}: ${n} puntos críticos (cuello de botella en el acceso).`})});
+ if(tHot>0&&tf>0&&tn>0)alerts.push({s:'warn',m:`Cuello de botella en el Túnel: ${tHot} puntos críticos con cruce simultáneo FOOD (${(tf/(tf+tn)*100).toFixed(0)}%) y NO FOOD (${(tn/(tf+tn)*100).toFixed(0)}%).`});
+ const unr=info.filter(i=>i.cell<0).length;
+ if(unr)alerts.push({s:'crit',m:`${unr} módulos sin acceso desde picking: ubicaciones bloqueadas.`});
+ if(occ>90)alerts.push({s:'warn',m:`Ocupación de ${occ.toFixed(0)}%: riesgo para putaway y reabastecimiento.`});
+ const ds=info.filter(i=>i.d!=null).map(i=>i.d).sort((a,b)=>a-b),med=ds[Math.floor(ds.length/2)]||0;
+ const far=info.filter(i=>i.r.c==='A'&&i.d>med).length;
+ if(far>=4)alerts.push({s:'info',m:`${far} módulos clase A están sobre la distancia mediana: oportunidad de slotting.`});
+ return{rd,dist,cycle,prod,occ,alerts,nAl:alerts.filter(a=>a.s!=='info').length,hot,hotN,tHot,tf,tn,seg,eff,info,P,R,bl};
+}
+function applyAct(st,a){
+ const s=JSON.parse(JSON.stringify(st)),k=Math.max(0,Math.min(5,30-(+a.aisle||28)));
+ if(a.type==='strategy'&&STRAT[a.value])s.strategy=a.value;
+ if(a.type==='operators')s.ops=Math.max(1,Math.min(20,+a.value||8));
+ if(a.type==='reslot'){
+  const an=analyze(s).info.filter(i=>i.d!=null&&(!a.fam||i.r.zf===a.fam)&&(!a.tp||i.r.tp===a.tp));
+  ['FOOD','NO FOOD'].forEach(fm=>{const rk=an.filter(i=>i.r.fam===fm).sort((x,y)=>x.d-y.d);
+   const pay=rk.map(i=>({sku:i.r.sku,c:i.r.c,fill:i.r.fill})).sort((x,y)=>DEM[y.c]-DEM[x.c]||y.fill-x.fill);
+   rk.forEach((i,n)=>Object.assign(i.r,pay[n]))});
+ }
+ if(a.type==='cut_rack'){const b=k<5?k:k-1,cols=[3+3*b,4+3*b];s.items=s.items.filter(i=>!(i.t==='rack'&&cols.includes(i.x)&&i.y===6))}
+ if(a.type==='widen'){const x=3+3*k;s.items=s.items.filter(i=>!(i.t==='rack'&&i.x===x))}
+ if(a.type==='enable_p25')s.items.forEach(i=>{if(i.t==='rack'&&i.aisle===25)i.off=false});
+ if(a.type==='reconfig'&&CAPT[a.value])s.items.forEach(i=>{if(i.t==='rack'&&i.aisle===(+a.aisle||29)&&i.tp===(a.from||'2'))i.tp=a.value});
+ return s;
+}
+const applyAll=(st,acts)=>acts.reduce(applyAct,st);
+function impact(st,acts){
+ const n=applyAll(st,acts),a=analyze(st),b=analyze(n),ca=caps(st),cb=caps(n);
+ const pa=ca.pF+ca.pN,pb=cb.pF+cb.pN;
+ return`distancia ${sg(pct(b.dist,a.dist))}, ciclo ${sg(pct(b.cycle,a.cycle))}, productividad ${sg(pct(b.prod,a.prod))}`
+ +(pa!==pb?`, capacidad de picking ${sg(pct(pb,pa))} (${pb-pa>0?'+':''}${pb-pa} pos.)`:'')
+ +(ca.off!==cb.off?`, altura ${ca.off-cb.off>0?'+':''}${ca.off-cb.off} posiciones`:'')
+ +`, reposición altura→picking ${sg(pct(b.rd,a.rd))}, puntos críticos en pasillos 26/27: ${a.hot[3]+a.hot[4]}→${b.hot[3]+b.hot[4]}`
+ +(b.seg>a.seg?' ⚠ VIOLA la segregación FOOD / NO FOOD':'');
+}
+
+/* ===== SERVICIO COPILOTO: modo local ===== */
+function local(text,st,m){
+ const t=text.toLowerCase(),aisle=(t.match(/pasillo\s*(\d{1,2})/)||[])[1],opn=(t.match(/(\d+)\s*operari/)||t.match(/operari\w*\D*(\d+)/)||[])[1];
+ const P=(title,desc,acts)=>({id:uid(),title,desc:`${desc} Impacto estimado: ${impact(st,acts)}.`,actions:acts,status:'nueva'});
+ const mx=Math.max(...m.hot),worst=mx>0?30-m.hot.indexOf(mx):28;
+ const RS=P('Slotting ABC por distancia (dentro de cada familia)','Lleva los SKU clase A a los módulos más cercanos a picking/despacho sin mezclar FOOD con NO FOOD.',[{type:'reslot'}]);
+ const strat=k=>P(`Activar ${STRAT[k].n}`,k==='cross'?'Desvía ~30% de las líneas directo de recepción a despacho sin almacenar.':'Cambia la estrategia de preparación de pedidos para reducir recorrido por línea.',[{type:'strategy',value:k}]);
+ if(/habilit|activ/.test(t)&&/pasillo\s*25/.test(t))return{text:'El Pasillo 25 está inactivo en altura (12 pallets por módulo). Habilitarlo absorbe sobrestock FOOD, acorta la reposición altura→picking (queda junto a picking) y reparte el putaway que hoy carga a 26 y 27:',props:[P('Habilitar Pasillo 25 en altura','Activa los 30 módulos de reserva FOOD del Pasillo 25.',[{type:'enable_p25'}])]};
+ if(/(slotting|optimiza|recategoriz)/.test(t)&&/(food|\b9\b|t[uú]nel)/.test(t))return{text:'Recategorizo el slotting de los módulos de 9 pallets (tipo C) cerca del Túnel: los SKU de mayor rotación pasan a los módulos más cercanos a la preparación de distribución, siempre dentro de su familia (FOOD con FOOD, NO FOOD con NO FOOD):',props:[P('Recategorizar slotting tipo C (9 pallets)','Reubicación solo entre módulos de 9 posiciones, sin cruzar familias.',[{type:'reslot',tp:'9'}])]};
+ if(/audit|cumplimiento|segregaci/.test(t)){const tt=m.tf+m.tn||1,es=st.items.find(i=>i.t==='esp'),esa=m.alerts.some(a=>a.m.startsWith('Seguridad de ESPECIALES'));return{text:`Auditoría: ${m.seg?m.seg+' módulos violan la segregación FOOD / NO FOOD / MERCHANT (en rojo en el plano)':'sin violaciones FOOD / NO FOOD / MERCHANT'}. ESPECIALES: ${es?(esa?'hay racks pegados a la jaula (riesgo de seguridad)':'jaula aislada de racks (44 pallets: 11 vapers y 33 cigarros)'):'falta la jaula'}. Túnel: ${m.tHot} puntos críticos, flujo FOOD ${(m.tf/tt*100).toFixed(0)}% / NO FOOD ${(m.tn/tt*100).toFixed(0)}%.`,props:m.tHot>0?[strat('wave'),strat('batch')]:[]};}
+ if(/reconfig|tipo a|2 pos/.test(t)&&/29/.test(t))return{text:'En el Pasillo 29 hay módulos tipo A (2 pos.). Evalúo convertirlos a tipo B (6) o tipo C (9) para ganar capacidad de picking:',props:[P('Pasillo 29: tipo A → B (6 pos.)','Reconfigura módulos de 2 a 6 posiciones.',[{type:'reconfig',aisle:29,from:'2',value:'6'}]),P('Pasillo 29: tipo A → C (9 pos.)','Reconfigura módulos de 2 a 9 posiciones.',[{type:'reconfig',aisle:29,from:'2',value:'9'}])]};
+ if(/detecta|cuello|t[uú]nel/.test(t)&&/t[uú]nel|food/.test(t)&&!/elimin|ensanch/.test(t)){const tt=m.tf+m.tn||1;return{text:`Análisis del Túnel (cruce 28→25): ${m.tHot} puntos críticos. Flujo FOOD ${(m.tf/tt*100).toFixed(0)}% vs NO FOOD ${(m.tn/tt*100).toFixed(0)}%. ${m.tHot>0&&m.tf>0&&m.tn>0?'Ambas familias comparten el corredor: riesgo de congestión y de contacto sanitario. ':'Sin cruce simultáneo crítico. '}Opciones para escalonar los flujos:`,props:[strat('wave'),strat('batch')]};}
+ if(/analiz|prop[oó]n|mejora|diagn/.test(t)){
+  const bk=Object.keys(STRAT).filter(k=>k!==st.strategy).sort((a,b)=>analyze({...st,strategy:b}).prod-analyze({...st,strategy:a}).prod)[0];
+  const w=mx>0?P(`Ensanchar pasillo ${worst}`,'Retira una cara de racks para crear un pasillo doble y aliviar el cuello de botella.',[{type:'widen',aisle:worst}]):P('Habilitar Pasillo 25 en altura','Reparte el putaway hacia reserva FOOD.',[{type:'enable_p25'}]);
+  return{text:`Analicé el layout: ocupación de picking ${m.occ.toFixed(0)}%, distancia promedio ${m.dist.toFixed(0)} m y ${m.nAl} alertas activas. Estas son 3 mejoras ordenadas por impacto:`,props:[RS,strat(bk),w]};
+ }
+ if(/cross/.test(t))return{text:'El cross-docking evita almacenar mercancía de rotación inmediata:',props:[strat('cross')]};
+ if(/wave|ola/.test(t))return{text:'Wave picking agrupa pedidos en olas; reduce recorrido a costa de espera:',props:[strat('wave')]};
+ if(/batch|lote/.test(t))return{text:'Batch picking recoge varios pedidos por recorrido:',props:[strat('batch')]};
+ if(/discret/.test(t))return{text:'Vuelvo a picking discreto:',props:[strat('discreto')]};
+ if(/elimin|quit|retir/.test(t)&&/rack|estant|cruce/.test(t)){const a=+aisle||28;return{text:`Elimino el módulo central entre el pasillo ${a} y su vecino para abrir un cruce rápido (se pierde capacidad):`,props:[P(`Cruce rápido en pasillo ${a}`,'Abre un paso transversal en la fila central.',[{type:'cut_rack',aisle:a}])]};}
+ if(/ensanch|congest|despej|ancho/.test(t)){const a=+aisle||worst;return{text:`El pasillo más congestionado es el ${worst}. Propongo ensanchar el ${a}:`,props:[P(`Ensanchar pasillo ${a}`,'Retira una cara de racks para permitir doble sentido de circulación.',[{type:'widen',aisle:a}])]};}
+ if(/operari|personal|dotaci/.test(t)&&opn)return{text:`Ajusto la dotación a ${opn} operarios:`,props:[P(`Dotación de ${opn} operarios`,'Cambia la capacidad de picking y la presión sobre los pasillos.',[{type:'operators',value:+opn}])]};
+ if(/clase a|slotting|reubic|abc|despacho|rotaci/.test(t))return{text:'Aplico slotting por rotación respetando la segregación FOOD / NO FOOD:',props:[RS]};
+ return{text:'Puedo simular: habilitar el Pasillo 25, slotting de FOOD en módulos de 9, reconfigurar tipo A en el Pasillo 29, cuellos de botella del Túnel, estrategia de picking, cruces, congestión y dotación.',props:[]};
+}
+
+/* ===== SERVICIO COPILOTO: API de Claude (tool calling) ===== */
+const TOOL={name:'proponer_cambios',description:'Propone cambios ejecutables sobre el almacén.',input_schema:{type:'object',properties:{propuestas:{type:'array',items:{type:'object',properties:{titulo:{type:'string'},descripcion:{type:'string'},acciones:{type:'array',items:{type:'object',properties:{tipo:{type:'string',enum:['reslot','cut_rack','widen','strategy','operators','enable_p25','reconfig']},pasillo:{type:'integer'},valor:{type:'string'},familia:{type:'string'},modulo:{type:'string'},desde:{type:'string'}},required:['tipo']}}},required:['titulo','descripcion','acciones']}}},required:['propuestas']}};
+async function askClaude(key,model,text,st,m){
+ const sys=`Eres un copiloto experto en WMS para el Centro de Distribución IDL (distribución, categorización por familia y reposición altura→picking; no es e-commerce; las cifras de módulos son pallets) con pasillos numerados de izquierda a derecha 30,29,28,27,26,25; cada pasillo tiene cara Impar (izquierda) y Par (derecha). Un Túnel transversal cruza los pasillos 28-25 (bajo el túnel: antes del 99, 5 módulos; sobre el túnel: después del 100, 10 módulos). Dos capas: Picking (módulos tipo A=2, B=6, C=9, D=4 posiciones) y Altura/Reserva (12 posiciones por módulo; Pasillo 25 inactivo). Familias: FOOD, NO FOOD, MERCHANT y ESPECIALES (44 pos.). NUNCA propongas mezclar FOOD con NO FOOD. Responde en español con terminología logística precisa. Para proponer cambios usa la herramienta proponer_cambios. Acciones: reslot (familia opcional FOOD|NO FOOD, modulo opcional 2|6|9), cut_rack (pasillo 25-30), widen (pasillo), strategy (valor discreto|batch|wave|cross), operators (valor número), enable_p25 (habilita altura del Pasillo 25), reconfig (pasillo, desde, valor = tipo destino 6|9). Estado: estrategia ${st.strategy}, ${st.ops} operarios, distancia ${m.dist.toFixed(0)} m, ciclo ${m.cycle.toFixed(1)} min, ${m.prod.toFixed(0)} líneas/h, ocupación ${m.occ.toFixed(0)}%, puntos críticos por pasillo (30→25) ${m.hot.join(',')}, puntos críticos en túnel ${m.tHot}.`;
+ const r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},body:JSON.stringify({model,max_tokens:1500,system:sys,tools:[TOOL],messages:[{role:'user',content:text}]})});
+ if(!r.ok)throw new Error(r.status+' '+(await r.text()).slice(0,140));
+ const j=await r.json();let out='',props=[];
+ j.content.forEach(b=>{
+  if(b.type==='text')out+=b.text;
+  if(b.type==='tool_use')(b.input.propuestas||[]).forEach(p=>{const acts=(p.acciones||[]).map(a=>({type:a.tipo,aisle:a.pasillo,value:a.valor,fam:a.familia,tp:a.modulo,from:a.desde}));props.push({id:uid(),title:p.titulo,desc:`${p.descripcion} Impacto estimado: ${impact(st,acts)}.`,actions:acts,status:'nueva'})});
+ });
+ return{text:out||'Propuestas del copiloto:',props};
+}
+
+/* ===== EDITOR ===== */
+const ADD={rack:{t:'rack',w:1,h:1,label:'+ Módulo'},rec:{t:'rec',w:2,h:2,label:'+ Muelle recepción'},des:{t:'des',w:2,h:2,label:'+ Muelle despacho'},stg:{t:'stg',w:4,h:2,label:'+ Staging'},pick:{t:'pick',w:3,h:3,label:'+ Zona picking'},blk:{t:'blk',w:1,h:1,label:'+ Obstáculo'}};
+const TOOLS=[['sel','Seleccionar'],['mov','Mover'],['rot','Rotar'],['del','Eliminar']];
+const NAMES={rack:'Rack',rec:'Muelle de recepción',des:'Muelle de despacho',stg:'Zona de staging',pick:'Picking / Packing',blk:'Obstáculo',esp:'Zona de Especiales (44 pos.)'};
+const itemAt=(items,x,y)=>items.find(i=>x>=i.x&&x<i.x+i.w&&y>=i.y&&y<i.y+i.h);
+function canPlace(items,x,y,w,h,ign){
+ if(x<0||y<0||x+w>W||y+h>H)return false;
+ return!items.some(i=>i.id!==ign&&x<i.x+i.w&&x+w>i.x&&y<i.y+i.h&&y+h>i.y);
+}
+const TC={rec:['#1e3a5f','#3b82f6','Recepción'],des:['#14412f','#34d399','Despacho'],pick:['#0f3b3f','#2dd4bf','Picking / Packing'],stg:['#33264f','#a78bfa','Staging'],blk:['#3a3f4b','#6b7280',''],esp:['#4a1d2e','#fb7185','Especiales · 44']};
+function draw(cv,st,m,layer,view,sel,carry,agents){
+ const g=cv.getContext('2d'),alt=layer==='alt';g.clearRect(0,0,W*CS,H*CS);g.fillStyle='#0b1220';g.fillRect(0,0,W*CS,H*CS);
+ g.fillStyle='rgba(234,179,8,.16)';g.fillRect(7*CS,12*CS,11*CS,CS);g.strokeStyle='rgba(234,179,8,.7)';g.lineWidth=1;g.strokeRect(7*CS+.5,12*CS+.5,11*CS-1,CS-1);
+ if(layer==='heat')for(let c=0;c<W*H;c++){const v=Math.min(1,m.eff[c]/.6);if(v<.04)continue;g.fillStyle=`hsla(${210-210*v},90%,52%,${.18+.55*v})`;g.fillRect((c%W)*CS,((c/W)|0)*CS,CS,CS)}
+ g.textAlign='center';g.textBaseline='middle';
+ st.items.forEach(it=>{
+  const x=it.x*CS,y=it.y*CS,w=it.w*CS,h=it.h*CS;
+  if(it.t==='rack'){
+   const col=layer==='heat'?'#1b2538':alt?(it.off?'#4b5563':FC[it.hf]):layer==='abc'?CC[it.c]:FC[it.fam];
+   g.globalAlpha=layer==='heat'?1:alt?(it.off?.55:.5+.4*it.hfill):.3+.6*it.fill;g.fillStyle=col;g.fillRect(x+1,y+1,w-2,h-2);g.globalAlpha=1;
+   if(it.fam!==it.zf){g.strokeStyle='#f43f5e';g.lineWidth=2;g.strokeRect(x+1,y+1,w-2,h-2)}
+   g.fillStyle='#f1f5f9';g.font='600 11px Barlow,sans-serif';g.fillText(alt?'12':it.tp==='0'?'–':it.tp,x+w/2,y+h/2+1);if(layer==='full'){g.fillStyle=it.off?'#4b5563':FC[it.hf];g.fillRect(x+3,y+h-5,w-6,3)}
+  }else{
+   const c=TC[it.t];g.fillStyle=c[0];g.fillRect(x+1,y+1,w-2,h-2);g.strokeStyle=c[1];g.lineWidth=1;g.strokeRect(x+1.5,y+1.5,w-3,h-3);
+   if(c[2]){g.fillStyle=c[1];g.font='600 11px Barlow,sans-serif';g.save();g.translate(x+w/2,y+h/2);if(it.h>it.w)g.rotate(-Math.PI/2);g.fillText(c[2],0,0);g.restore()}
+  }
+  if(it.id===sel||it.id===carry){g.strokeStyle='#fff';g.lineWidth=2;g.strokeRect(x+1,y+1,w-2,h-2)}
+ });
+ g.fillStyle='#e2e8f0';g.font='700 13px Barlow Condensed,sans-serif';
+ AIS.forEach((a,k)=>{g.fillText(a,(2+3*k+.5)*CS,1.5*CS);g.fillStyle='#64748b';g.font='500 10px Barlow,sans-serif';g.fillText('I',(1+3*k+.5)*CS,1.5*CS);g.fillText('P',(3+3*k+.5)*CS,1.5*CS);g.fillStyle='#e2e8f0';g.font='700 13px Barlow Condensed,sans-serif'});
+ g.fillStyle='#facc15';g.font='600 10px Barlow,sans-serif';g.fillText('TÚNEL · ↑ Después del 100 · ↓ Antes del 99',12.5*CS,12.5*CS);
+ agents.forEach(a=>{if(!a.path)return;const c=a.path[a.i],x=(c%W+.5)*CS,y=((c/W|0)+.5)*CS;
+  if(a.k==='op'){g.fillStyle='#fbbf24';g.beginPath();g.arc(x,y,5,0,7);g.fill();g.strokeStyle='#0b1220';g.stroke()}
+  else{g.fillStyle='#38bdf8';g.fillRect(x-6,y-6,12,12);g.strokeStyle='#0b1220';g.strokeRect(x-6,y-6,12,12)}});
+}
+
+/* ===== UI ===== */
+function Kpi({label,unit,b,s,lowerBetter,fmt=v=>v.toFixed(1),neutral}){
+ const d=pct(s,b),good=neutral?null:(lowerBetter?d<-.05:d>.05),bad=neutral?null:(lowerBetter?d>.05:d<-.05);
+ const col=good?'text-emerald-400':bad?'text-rose-400':'text-slate-400';
+ return(<div className="rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-2 min-w-0">
+  <div className="text-xs text-slate-400 truncate">{label}</div>
+  <div className="flex items-baseline gap-2"><span className="num text-3xl font-semibold text-white">{fmt(s)}</span><span className="text-xs text-slate-500">{unit}</span><span className={`num text-base font-semibold ml-auto ${col}`}>{sg(d)}</span></div>
+  <div className="text-xs text-slate-500">Base: <span className="num">{fmt(b)}</span> {unit}</div>
+ </div>);
+}
+const Btn=({on,children,...p})=><button {...p} className={`px-2.5 py-1.5 rounded-md text-sm border transition-colors ${on?'bg-amber-500 text-slate-950 border-amber-400 font-semibold':'bg-slate-900 border-slate-700 hover:border-slate-500 text-slate-200'} ${p.className||''}`}>{children}</button>;
+
+function disposeGroup(g){g.traverse(o=>{if(o.geometry)o.geometry.dispose();if(o.material){if(o.material.map)o.material.map.dispose();o.material.dispose()}});while(g.children.length)g.remove(g.children[0])}
+function Scene3D({st,m,layer,cam,sel,onPick,agents}){
+ const box=useRef(null),S=useRef({}),pr=useRef(onPick);pr.current=onPick;
+ useEffect(()=>{
+  const el=box.current,w=el.clientWidth||800,h=520;
+  const renderer=new THREE.WebGLRenderer({antialias:true});renderer.setSize(w,h);renderer.setPixelRatio(Math.min(2,window.devicePixelRatio||1));
+  const scene=new THREE.Scene();scene.background=new THREE.Color(0x0b1220);
+  const camera=new THREE.PerspectiveCamera(50,w/h,.1,300);
+  scene.add(new THREE.AmbientLight(0xffffff,.7));const dl=new THREE.DirectionalLight(0xffffff,.7);dl.position.set(10,30,15);scene.add(dl);
+  const world=new THREE.Group(),ag=new THREE.Group(),o={th:.6,ph:.9,r:40,t:new THREE.Vector3(13,0,11)};scene.add(world);scene.add(ag);
+  S.current={world,ag,o,meshes:[],ray:new THREE.Raycaster()};
+  const cv=renderer.domElement;el.appendChild(cv);
+  const place=()=>{camera.position.set(o.t.x+o.r*Math.sin(o.ph)*Math.sin(o.th),o.t.y+o.r*Math.cos(o.ph),o.t.z+o.r*Math.sin(o.ph)*Math.cos(o.th));camera.lookAt(o.t)};
+  let dn=null,mv=0;
+  const md=e=>{dn={x:e.clientX,y:e.clientY,b:e.button,s:e.shiftKey};mv=0};
+  const mm=e=>{if(!dn)return;const dx=e.clientX-dn.x,dy=e.clientY-dn.y;dn.x=e.clientX;dn.y=e.clientY;mv+=Math.abs(dx)+Math.abs(dy);
+   if(dn.b===2||dn.s){const k=o.r*.0016;o.t.x-=(Math.cos(o.th)*dx+Math.sin(o.th)*dy)*k;o.t.z-=(-Math.sin(o.th)*dx+Math.cos(o.th)*dy)*k}
+   else{o.th-=dx*.006;o.ph=Math.max(.02,Math.min(1.5,o.ph-dy*.006))}};
+  const mu=e=>{if(dn&&mv<5&&dn.b===0&&!dn.s){const r=cv.getBoundingClientRect(),v=new THREE.Vector2((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);S.current.ray.setFromCamera(v,camera);const hit=S.current.ray.intersectObjects(S.current.meshes)[0];pr.current(hit?hit.object.userData.id:null)}dn=null};
+  const wh=e=>{e.preventDefault();o.r=Math.max(6,Math.min(90,o.r*(1+e.deltaY*.001)))},cm=e=>e.preventDefault();
+  const rs=()=>{const nw=el.clientWidth||800;renderer.setSize(nw,h);camera.aspect=nw/h;camera.updateProjectionMatrix()};
+  cv.addEventListener('mousedown',md);cv.addEventListener('wheel',wh,{passive:false});cv.addEventListener('contextmenu',cm);
+  window.addEventListener('mousemove',mm);window.addEventListener('mouseup',mu);window.addEventListener('resize',rs);
+  const gA=new THREE.SphereGeometry(.28,12,12),gF=new THREE.BoxGeometry(.7,.5,.9),mA=new THREE.MeshLambertMaterial({color:0xfbbf24}),mF=new THREE.MeshLambertMaterial({color:0x38bdf8});
+  let raf;
+  const loop=()=>{raf=requestAnimationFrame(loop);place();
+   const L=agents.current;
+   if(ag.children.length!==L.length){while(ag.children.length)ag.remove(ag.children[0]);L.forEach((a,i)=>{const me=new THREE.Mesh(a.k==='op'?gA:gF,a.k==='op'?mA:mF);me.userData.i=i;me.position.set(1,.4,1);ag.add(me)})}
+   ag.children.forEach(me=>{const a=L[me.userData.i];if(!a||!a.path){me.visible=false;return}me.visible=true;const c=a.path[a.i];me.position.x+=((c%W+.5)-me.position.x)*.25;me.position.z+=(((c/W|0)+.5)-me.position.z)*.25});
+   renderer.render(scene,camera)};
+  loop();
+  return()=>{cancelAnimationFrame(raf);cv.removeEventListener('mousedown',md);cv.removeEventListener('wheel',wh);cv.removeEventListener('contextmenu',cm);
+   window.removeEventListener('mousemove',mm);window.removeEventListener('mouseup',mu);window.removeEventListener('resize',rs);
+   disposeGroup(world);while(ag.children.length)ag.remove(ag.children[0]);gA.dispose();gF.dispose();mA.dispose();mF.dispose();
+   renderer.dispose();if(renderer.forceContextLoss)renderer.forceContextLoss();if(cv.parentNode)cv.parentNode.removeChild(cv);S.current={}};
+ },[]);
+ useEffect(()=>{const P={iso:[.6,.9,40,13,0,11],top:[0,.02,42,13,0,11],tunnel:[1.57,1.15,15,9,0,12.5],aisles:[.35,1.0,24,12.5,0,7]}[cam.k],o=S.current.o;o.th=P[0];o.ph=P[1];o.r=P[2];o.t.set(P[3],P[4],P[5])},[cam]);
+ useEffect(()=>{
+  const s=S.current,w=s.world;disposeGroup(w);s.meshes=[];
+  const gP=new THREE.BoxGeometry(.9,1.1,.9),gH=new THREE.BoxGeometry(.9,.7,.9);
+  const bx=(x,y,z,sx,sy,sz,col,op,em)=>{const me=new THREE.Mesh(new THREE.BoxGeometry(sx,sy,sz),new THREE.MeshLambertMaterial({color:col,transparent:op<1,opacity:op,emissive:em||0}));me.position.set(x,y,z);w.add(me);return me};
+  const lb=(t,col,x,y,z,sc)=>{const c=document.createElement('canvas');c.width=256;c.height=64;const g=c.getContext('2d');g.fillStyle=col;g.font='bold 34px Arial';g.textAlign='center';g.textBaseline='middle';g.fillText(t,128,32);const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c),transparent:true}));sp.position.set(x,y,z);sp.scale.set(sc*4,sc,1);w.add(sp)};
+  bx(W/2,-.06,H/2,W,.1,H,0x0f172a,1);bx(12.5,.02,12.5,11,.04,1,0xeab308,.5);
+  if(layer==='heat')for(let c=0;c<W*H;c++){const v=Math.min(1,m.eff[c]/.6);if(v<.04)continue;bx(c%W+.5,.05,(c/W|0)+.5,.95,.06,.95,new THREE.Color().setHSL((210-210*v)/360,.9,.5),1)}
+  st.items.forEach(it=>{
+   const cx=it.x+it.w/2,cz=it.y+it.h/2,on=it.id===sel?0x555555:0;
+   if(it.t==='rack'){
+    const hv=layer==='heat';
+    if(layer!=='alt'&&it.tp!=='0'){const me=new THREE.Mesh(gP,new THREE.MeshLambertMaterial({color:hv?0x1b2538:layer==='abc'?CC[it.c]:FC[it.fam]==null?0x888888:new THREE.Color(FC[it.fam]),emissive:it.fam!==it.zf?0xaa0022:on}));me.position.set(cx,.55,cz);me.userData.id=it.id;w.add(me);s.meshes.push(me)}
+    if(layer!=='pick')for(let l=0;l<3;l++){const me=new THREE.Mesh(gH,new THREE.MeshLambertMaterial({color:hv?0x1b2538:it.off?0x4b5563:new THREE.Color(FC[it.hf]),transparent:true,opacity:it.off?.45:.85,emissive:it.hf!==it.hz?0xaa0022:on}));me.position.set(cx,1.25+l*.8,cz);me.userData.id=it.id;w.add(me);s.meshes.push(me)}
+   }else if(it.t==='esp'){bx(cx,.8,cz,it.w-.1,1.6,it.h-.1,0xfb7185,.35);lb('ESPECIALES · 44 pallets','#fb7185',cx,2.2,cz,.9)}
+   else if(it.t==='blk')bx(cx,.4,cz,it.w,.8,it.h,0x3a3f4b,1);
+   else{const c={rec:0x3b82f6,des:0x34d399,pick:0x2dd4bf,stg:0xa78bfa}[it.t];bx(cx,.08,cz,it.w-.1,it.t==='pick'||it.t==='stg'?.08:.4,it.h-.1,c,.8);if(it.t==='pick')lb('Picking / Packing','#2dd4bf',cx,.8,cz,.9)}
+  });
+  AIS.forEach((a,k)=>lb('Pasillo '+a,'#e2e8f0',2+3*k+.5,.4,1.3,.8));
+  lb('TÚNEL','#facc15',12.5,.7,12.5,.9);lb('Recepción y categorización','#60a5fa',8.5,.7,-.9,.8);lb('Despacho y consolidación','#34d399',8.5,.7,22.9,.8);
+ },[st,layer,m,sel]);
+ return <div ref={box} className="w-full overflow-hidden rounded-md" style={{height:520}} aria-label="Vista 3D del almacén"/>;
+}
+function App(){
+ const [st,setSt]=useState(initial),[base,setBase]=useState(initial);
+ const [layer,setLayer]=useState('full'),[tool,setTool]=useState('sel'),[sel,setSel]=useState(null),[carry,setCarry]=useState(null);
+ const [run,setRun]=useState(true),[speed,setSpeed]=useState(1),[tick,setTick]=useState(0),[clock,setClock]=useState(0);
+ const [view,setView]=useState('pick'),[dim,setDim]=useState('2d'),[cam,setCam]=useState({k:'iso',n:0}),[tab,setTab]=useState('ia'),[saved,setSaved]=useState([]),[cfg,setCfg]=useState(false);
+ const [api,setApi]=useState({on:false,key:'',model:'claude-sonnet-4-6'});
+ const [busy,setBusy]=useState(false),[input,setInput]=useState('');
+ const [msgs,setMsgs]=useState([{id:1,who:'ia',text:'Hola, soy tu copiloto logístico. Opero en Modo Simulador Local: interpreto tus instrucciones y ejecuto heurísticas reales de slotting, estrategia de picking y layout sobre el gemelo digital. Prueba una de las sugerencias de abajo.',props:[]}]);
+ const cv=useRef(null),agents=useRef([]),flow=useRef({rec:0,put:0,pick:0,des:0}),chat=useRef(null);
+ const mB=useMemo(()=>analyze(base),[base]),mS=useMemo(()=>analyze(st),[st]),cB=useMemo(()=>caps(base),[base]),cS=useMemo(()=>caps(st),[st]);
+
+ useEffect(()=>{agents.current=[...Array(st.ops).fill(0).map(()=>({k:'op',path:null})),{k:'fk',path:null},{k:'fk',path:null}]},[mS]);
+ useEffect(()=>{
+  if(!run)return;
+  const chain=(p,c)=>{const a=[];while(c>=0){a.push(c);c=p[c]}return a.reverse()};
+  const step=a=>{
+   const m=mS,f=flow.current;
+   if(!a.path){
+    const c=m.info.filter(i=>i.cell>=0&&i.r.fill>0&&(a.k==='op'?i.w>0:m.R.d[i.cell]>=0));if(!c.length)return;
+    const tot=c.reduce((s,i)=>s+(a.k==='op'?i.w:1),0);let r=Math.random()*tot,pk=c[0];
+    for(const i of c){r-=(a.k==='op'?i.w:1);if(r<=0){pk=i;break}}
+    a.path=chain(a.k==='op'?m.P.p:m.R.p,pk.cell);a.i=0;a.dir=1;a.wait=0;if(a.k==='fk')f.rec++;return;
+   }
+   if(a.wait>0){a.wait--;return}
+   const last=a.path.length-1;a.i+=a.dir;
+   if(a.dir===1&&a.i>=last){a.i=last;a.dir=-1;a.wait=3;a.k==='op'?f.pick++:f.put++}
+   else if(a.dir===-1&&a.i<=0){a.i=0;a.path=null;if(a.k==='op')f.des++}
+  };
+  const h=setInterval(()=>{for(let s=0;s<speed;s++)agents.current.forEach(step);setTick(t=>t+1);setClock(c=>c+.12*speed)},140);
+  return()=>clearInterval(h);
+ },[run,speed,mS]);
+ useEffect(()=>{if(cv.current)draw(cv.current,st,mS,layer,view,sel,carry,agents.current)});
+ useEffect(()=>{if(chat.current)chat.current.scrollTop=chat.current.scrollHeight},[msgs,busy]);
+
+ const upd=fn=>setSt(s=>({...s,items:fn(s.items)}));
+ const click=e=>{
+  const r=cv.current.getBoundingClientRect(),x=Math.floor((e.clientX-r.left)/r.width*W),y=Math.floor((e.clientY-r.top)/r.height*H);
+  const hit=itemAt(st.items,x,y);
+  if(tool==='sel'){setSel(hit?hit.id:null);if(hit)setTab('prop');return}
+  if(tool==='del'){if(hit){upd(it=>it.filter(i=>i.id!==hit.id));if(sel===hit.id)setSel(null)}return}
+  if(tool==='rot'){if(hit&&canPlace(st.items,hit.x,hit.y,hit.h,hit.w,hit.id))upd(it=>it.map(i=>i.id===hit.id?{...i,w:i.h,h:i.w}:i));return}
+  if(tool==='mov'){
+   if(!carry){if(hit)setCarry(hit.id);return}
+   const it=st.items.find(i=>i.id===carry);if(it&&canPlace(st.items,x,y,it.w,it.h,it.id))upd(a=>a.map(i=>i.id===carry?{...i,x,y}:i));setCarry(null);return;
+  }
+  const sp=ADD[tool];if(sp&&canPlace(st.items,x,y,sp.w,sp.h)){
+   const ex=sp.t==='rack'?{aisle:0,side:'I',tp:'9',fam:'FOOD',zf:'FOOD',hf:'FOOD',off:false,fill:.6,hfill:.5,c:'C',sku:'SKU-NUEVO'}:{};
+   const n={id:uid(),t:sp.t,x,y,w:sp.w,h:sp.h,...ex};upd(a=>[...a,n]);setSel(n.id);
+  }
+ };
+ const selItem=st.items.find(i=>i.id===sel);
+ const setProp=(k,v)=>upd(a=>a.map(i=>i.id===sel?{...i,[k]:v}:i));
+
+ const setProps=(mid,pid,fn)=>setMsgs(ms=>ms.map(m=>m.id===mid?{...m,props:m.props.map(p=>p.id===pid?fn(p):p)}:m));
+ const simulate=(mid,p)=>{if(p.status==='simulada'||p.status==='aplicada')return;const before=st;setSt(applyAll(st,p.actions));setProps(mid,p.id,q=>({...q,status:'simulada',before}))};
+ const applyP=(mid,p)=>{let cur=st;if(p.status==='nueva'){cur=applyAll(st,p.actions);setSt(cur)}setBase(cur);setProps(mid,p.id,q=>({...q,status:'aplicada'}))};
+ const revert=(mid,p)=>{if(p.before){setSt(p.before);setBase(b=>p.status==='aplicada'?p.before:b)}setProps(mid,p.id,q=>({...q,status:'revertida'}))};
+
+ const send=async txt=>{
+  const t=(txt??input).trim();if(!t||busy)return;setInput('');
+  setMsgs(ms=>[...ms,{id:uid(),who:'user',text:t,props:[]}]);setBusy(true);
+  let res,pre='';
+  if(api.on&&api.key){try{res=await askClaude(api.key,api.model,t,st,mS)}catch(e){pre='No pude conectar con la API ('+e.message+'). Respondo con el Modo Simulador Local. ';res=local(t,st,mS)}}
+  else res=local(t,st,mS);
+  setMsgs(ms=>[...ms,{id:uid(),who:'ia',text:pre+res.text,props:res.props}]);setBusy(false);
+ };
+ const reset=()=>{setSt(initial());setBase(initial());flow.current={rec:0,put:0,pick:0,des:0};setClock(0);setSel(null)};
+ const hh=(6*60+clock),clk=String(Math.floor(hh/60)%24).padStart(2,'0')+':'+String(Math.floor(hh%60)).padStart(2,'0');
+ const f=flow.current,dirty=JSON.stringify(st)!==JSON.stringify(base);
+ const sev={crit:'border-rose-500/60 bg-rose-500/10 text-rose-200',warn:'border-amber-500/60 bg-amber-500/10 text-amber-200',info:'border-sky-500/50 bg-sky-500/10 text-sky-200'};
+ const inp='w-full bg-slate-950 border border-slate-700 rounded-md px-2 py-1 text-sm';
+
+const capRows=[['Picking FOOD','pF',1805],['Picking NO FOOD','pN',1184],['Altura MERCHANT','hM',504],['Altura FOOD','hF',420],['Altura NO FOOD','hN',600],['Altura Pasillo 25 (inactivo)','off',null]];
+ const capPanel=(<div className="p-3 overflow-y-auto text-sm"><div className="text-xs text-slate-400 mb-2">Pallets del modelo (módulos × capacidad), base vs. simulado, frente a la referencia real.</div><table className="w-full"><thead><tr className="text-left text-xs text-slate-500"><th>Familia</th><th className="text-right">Base</th><th className="text-right">Simulado</th><th className="text-right">Ref.</th></tr></thead><tbody>{capRows.map(([l,k,ref])=>{const d=cS[k]-cB[k];return(<tr key={k} className="border-t border-slate-800"><td className="py-1">{l}</td><td className="num text-right">{cB[k]}</td><td className="num text-right text-white">{cS[k]}{d!==0&&<span className={d>0?'text-emerald-400':'text-rose-400'}> ({d>0?'+':''}{d})</span>}</td><td className="num text-right text-slate-500">{ref??'—'}</td></tr>)})}<tr className="border-t border-slate-800"><td className="py-1">Especiales (11 vapers · 33 cigarros)</td><td className="num text-right">44</td><td className="num text-right text-white">44</td><td className="num text-right text-slate-500">44</td></tr></tbody></table></div>);
+ return(<div className="min-h-screen flex flex-col gap-2 p-2 max-w-[1500px] mx-auto">
+  <header className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-2">
+   <div className="mr-2"><div className="num text-xl font-semibold text-white leading-none">Gemelo digital · CD IDL</div><div className="text-xs text-slate-400">Pasillos 30→25 · Túnel central · {STRAT[st.strategy].n} · {st.ops} operarios</div></div>
+   <Btn on={run} onClick={()=>setRun(true)}>▶ Play</Btn><Btn on={!run} onClick={()=>setRun(false)}>⏸ Pausa</Btn>
+   {[1,2,5].map(v=><Btn key={v} on={speed===v} onClick={()=>setSpeed(v)}>{v}x</Btn>)}
+   <Btn onClick={reset}>↻ Reiniciar</Btn>
+   <Btn onClick={()=>setSaved(s=>[...s,{name:'Escenario '+(s.length+1),st}])}>Guardar escenario</Btn>
+   {saved.length>0&&<select className="bg-slate-900 border border-slate-700 rounded-md px-2 py-1.5 text-sm" value="" onChange={e=>{const s=saved[+e.target.value];if(s)setSt(s.st)}}><option value="">Cargar escenario…</option>{saved.map((s,i)=><option key={i} value={i}>{s.name}</option>)}</select>}
+   <div className="ml-auto flex flex-wrap items-center gap-2">
+    <span className="num text-lg text-white">{clk}</span>
+    <span className="text-xs text-slate-400 hidden md:inline">Recibido {f.rec} · Putaway {f.put} · Líneas {f.pick} · Despachados {f.des}</span>
+    <Btn disabled={!dirty} onClick={()=>setBase(st)} className={!dirty?'opacity-40':''}>Aprobar escenario</Btn>
+    <Btn disabled={!dirty} onClick={()=>setSt(base)} className={!dirty?'opacity-40':''}>Deshacer cambios</Btn>
+   </div>
+  </header>
+
+  <section className="grid grid-cols-2 lg:grid-cols-6 gap-2">
+   <Kpi label="Distancia promedio de picking" unit="m" b={mB.dist} s={mS.dist} lowerBetter/>
+   <Kpi label="Ciclo promedio de pedido" unit="min" b={mB.cycle} s={mS.cycle} lowerBetter/>
+   <Kpi label="Productividad estimada" unit="líneas/h" b={mB.prod} s={mS.prod} fmt={v=>v.toFixed(0)}/>
+   <Kpi label="Ocupación de racks" unit="%" b={mB.occ} s={mS.occ} neutral/>
+   <Kpi label="Reposición altura→picking" unit="m" b={mB.rd} s={mS.rd} lowerBetter fmt={v=>v.toFixed(0)}/>
+   <Kpi label="Alertas de congestión" unit="activas" b={mB.nAl} s={mS.nAl} lowerBetter fmt={v=>v.toFixed(0)}/>
+  </section>
+
+  <main className="grid gap-2 flex-1 lg:grid-cols-[130px_minmax(0,1fr)_340px]">
+   <aside className="flex lg:flex-col flex-wrap gap-1.5 content-start">
+    <div className="text-xs text-slate-500 w-full">Herramientas</div>
+    {TOOLS.map(([k,l])=><Btn key={k} on={tool===k} onClick={()=>{setTool(k);setCarry(null)}}>{l}</Btn>)}
+    <div className="text-xs text-slate-500 w-full mt-2">Agregar</div>
+    {Object.entries(ADD).map(([k,v])=><Btn key={k} on={tool===k} onClick={()=>{setTool(k);setCarry(null)}}>{v.label}</Btn>)}
+    <div className="text-xs text-slate-500 w-full mt-2">Capa visual</div>
+    {[['full','Completa (Picking + Altura)'],['pick','Solo Picking / Racks'],['alt','Solo Altura / Reserva'],['heat','Mapa de calor / Congestión'],['abc','Clasificación ABC']].map(([k,l])=><Btn key={k} on={layer===k} onClick={()=>setLayer(k)}>{l}</Btn>)}
+    <div className="text-xs text-slate-500 w-full mt-2">Estrategia</div>
+    <select className="bg-slate-900 border border-slate-700 rounded-md px-2 py-1.5 text-sm w-full" value={st.strategy} onChange={e=>setSt(s=>({...s,strategy:e.target.value}))}>{Object.entries(STRAT).map(([k,v])=><option key={k} value={k}>{v.n}</option>)}</select>
+    <div className="text-xs text-slate-500 w-full mt-1">Operarios: {st.ops}</div>
+    <input type="range" min="1" max="20" value={st.ops} onChange={e=>setSt(s=>({...s,ops:+e.target.value}))} className="w-full accent-amber-500"/>
+   </aside>
+
+   <div className="min-w-0 flex flex-col gap-2">
+    <div className="rounded-lg border border-slate-800 bg-slate-900/50 p-1">
+     <div className="flex flex-wrap gap-1.5 p-1">{[['2d','Vista 2D'],['3d','Vista 3D']].map(([k,l])=><Btn key={k} on={dim===k} onClick={()=>setDim(k)}>{l}</Btn>)}
+     {dim==='3d'&&[['iso','Isométrica'],['top','Planta superior'],['tunnel','Vista Túnel'],['aisles','Pasillos 28-25']].map(([k,l])=><Btn key={k} onClick={()=>setCam(c=>({k,n:c.n+1}))}>{l}</Btn>)}
+     {dim==='3d'&&<span className="text-xs text-slate-400 self-center">Arrastra: orbitar · Shift o clic derecho: paneo · Rueda: zoom · Clic en un módulo: inspector</span>}</div>
+     {dim==='2d'?<canvas ref={cv} width={W*CS} height={H*CS} onClick={click} className="w-full h-auto cursor-crosshair rounded-md" aria-label="Lienzo 2D del almacén"/>:<Scene3D st={st} m={mS} layer={layer} cam={cam} sel={sel} agents={agents} onPick={id=>{setSel(id);if(id!=null)setTab('prop')}}/>}
+     <div className="flex flex-wrap gap-3 px-2 py-1 text-xs text-slate-400">
+      <span><i className="inline-block w-2.5 h-2.5 rounded-full bg-amber-400 mr-1"/>Operario</span><span><i className="inline-block w-2.5 h-2.5 bg-sky-400 mr-1"/>Grúa/montacargas</span>
+      {layer!=='abc'&&layer!=='heat'&&(layer==='alt'?[['MERCHANT',FC.MERCHANT],['FOOD',FC.FOOD],['NO FOOD',FC['NO FOOD']],['Pasillo 25 inactivo','#4b5563']]:[['FOOD',FC.FOOD],['NO FOOD',FC['NO FOOD']]]).map(([l,c])=><span key={l}><i className="inline-block w-2.5 h-2.5 mr-1" style={{background:c}}/>{l}</span>)}
+      {layer==='abc'&&['A','B','C'].map(c=><span key={c}><i className="inline-block w-2.5 h-2.5 mr-1" style={{background:CC[c]}}/>{ROT[c]}</span>)}
+      {layer==='heat'&&<span>Azul = tránsito bajo · rojo = congestión</span>}
+      {carry&&<span className="text-amber-300">Haz clic en la celda destino para soltar el elemento.</span>}
+     </div>
+    </div>
+    <div className="grid sm:grid-cols-2 gap-1.5">
+     {mS.alerts.length===0&&<div className="text-sm text-emerald-300 border border-emerald-500/40 bg-emerald-500/10 rounded-md px-3 py-1.5">Sin alertas: flujo estable en todos los pasillos.</div>}
+     {mS.alerts.slice(0,6).map((a,i)=><div key={i} className={`text-sm border rounded-md px-3 py-1.5 ${sev[a.s]}`}>{a.m}</div>)}
+    </div>
+   </div>
+
+   <aside className="rounded-lg border border-slate-800 bg-slate-900/70 flex flex-col min-h-[420px] lg:max-h-[calc(100vh-190px)]">
+    <div className="flex items-center gap-1 p-2 border-b border-slate-800">
+     <Btn on={tab==='ia'} onClick={()=>setTab('ia')}>Copiloto</Btn><Btn on={tab==='prop'} onClick={()=>setTab('prop')}>Propiedades</Btn><Btn on={tab==='cap'} onClick={()=>setTab('cap')}>Capacidades</Btn>
+     <button onClick={()=>setCfg(true)} className="ml-auto text-xs px-2 py-1 rounded-md border border-slate-700 hover:border-slate-500">{api.on&&api.key?'Claude API':'Modo local'} ⚙</button>
+    </div>
+    {tab==='ia'?<>
+     <div ref={chat} className="flex-1 overflow-y-auto p-2 flex flex-col gap-2">
+      {msgs.map(m=><div key={m.id} className={m.who==='user'?'self-end max-w-[90%] bg-amber-500/15 border border-amber-500/30 rounded-lg px-3 py-1.5 text-sm':'text-sm'}>
+       <div>{m.text}</div>
+       {m.props.map(p=><div key={p.id} className="mt-2 rounded-md border border-slate-700 bg-slate-950/70 p-2">
+        <div className="font-semibold text-white">{p.title} <span className="text-xs font-normal text-slate-400">· {p.status}</span></div>
+        <div className="text-xs text-slate-300 mt-0.5">{p.desc}</div>
+        <div className="flex flex-wrap gap-1.5 mt-2">
+         <Btn disabled={p.status!=='nueva'&&p.status!=='revertida'} onClick={()=>simulate(m.id,{...p,status:'nueva'})} className="!py-1 text-xs">Simular cambio</Btn>
+         <Btn disabled={p.status==='aplicada'} onClick={()=>applyP(m.id,p)} className="!py-1 text-xs">Aplicar al escenario</Btn>
+         <Btn disabled={!p.before||p.status==='revertida'} onClick={()=>revert(m.id,p)} className="!py-1 text-xs">Revertir</Btn>
+        </div>
+       </div>)}
+      </div>)}
+      {busy&&<div className="text-sm text-slate-400">El copiloto está analizando el layout…</div>}
+     </div>
+     <div className="p-2 border-t border-slate-800">
+      <div className="flex flex-wrap gap-1 mb-2">{['Simula habilitar el Pasillo 25 en altura y calcula cuánta capacidad ganamos y cómo reduce la congestión en 26 y 27.','Optimiza el slotting de FOOD en los módulos de 9 posiciones cerca del Túnel para reducir la distancia de picking.','Propón una reconfiguración de racks tipo A (2 pos.) a tipo B/C (6 o 9 pos.) en Pasillo 29 y evalúa el impacto.','Detecta cuellos de botella en el cruce del Túnel entre operaciones de FOOD y NO FOOD.','Analiza el layout y propón 3 mejoras'].map(s=><button key={s} onClick={()=>send(s)} className="text-xs rounded-full border border-slate-700 hover:border-amber-500 px-2 py-0.5 text-left">{s}</button>)}</div>
+      <div className="flex gap-1.5"><input value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>e.key==='Enter'&&send()} placeholder="Pide una simulación o mejora…" className={inp}/><Btn on onClick={()=>send()}>Enviar</Btn></div>
+     </div>
+    </>:tab==='cap'?capPanel:<div className="p-3 overflow-y-auto text-sm flex flex-col gap-2">
+     {!selItem?<div className="text-slate-400">Selecciona un rack, muelle o zona en el lienzo (herramienta «Seleccionar») para editar sus propiedades.</div>:<>
+      <div className="font-semibold text-white">{NAMES[selItem.t]} · {selItem.w}×{selItem.h} celdas en ({selItem.x},{selItem.y})</div>
+      {selItem.t==='rack'&&<>
+       <div className="text-xs text-slate-400">Pasillo {selItem.aisle||'—'} · lado {selItem.side==='I'?'Impar':'Par'} · zona sanitaria {selItem.zf}</div>
+       <label>Tipo de módulo de picking<select className={inp} value={selItem.tp} onChange={e=>setProp('tp',e.target.value)}>{[['0','Solo altura'],['2','A · 2 pos.'],['6','B · 6 pos.'],['9','C · 9 pos.'],['4','D · 4 pos.']].map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+       <label>Familia del SKU almacenado<select className={inp} value={selItem.fam} onChange={e=>setProp('fam',e.target.value)}><option>FOOD</option><option>NO FOOD</option></select></label>
+       {selItem.fam!==selItem.zf&&<div className="text-xs text-rose-300 border border-rose-500/50 rounded-md px-2 py-1">Violación de segregación: la zona es {selItem.zf}.</div>}
+       <label>Familia en altura<select className={inp} value={selItem.hf} onChange={e=>setProp('hf',e.target.value)}><option>MERCHANT</option><option>FOOD</option><option>NO FOOD</option></select></label>
+       <label className="flex items-center gap-2"><input type="checkbox" checked={!selItem.off} onChange={e=>setProp('off',!e.target.checked)}/>Altura activa (12 posiciones)</label>
+       <label>Ocupación de picking: {(selItem.fill*100).toFixed(0)}% de {CAPT[selItem.tp]} posiciones<input type="range" min="0" max="100" className="w-full accent-amber-500" value={selItem.fill*100} onChange={e=>setProp('fill',+e.target.value/100)}/></label>
+       <label>Rotación asignada<select className={inp} value={selItem.c} onChange={e=>setProp('c',e.target.value)}>{Object.entries(ROT).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+       <label>SKU asignado<input className={inp} value={selItem.sku} onChange={e=>setProp('sku',e.target.value)}/></label>
+      </>}
+      <div className="flex gap-1.5"><Btn onClick={()=>{if(canPlace(st.items,selItem.x,selItem.y,selItem.h,selItem.w,selItem.id))setProp('w',selItem.h)||0;}} className="hidden"/>
+       <Btn onClick={()=>{if(canPlace(st.items,selItem.x,selItem.y,selItem.h,selItem.w,selItem.id))upd(a=>a.map(i=>i.id===sel?{...i,w:i.h,h:i.w}:i))}}>Rotar 90°</Btn>
+       <Btn onClick={()=>{upd(a=>a.filter(i=>i.id!==sel));setSel(null)}}>Eliminar</Btn></div>
+     </>}
+    </div>}
+   </aside>
+  </main>
+
+  {cfg&&<div className="fixed inset-0 bg-black/70 flex items-center justify-center p-4 z-50" onClick={()=>setCfg(false)}>
+   <div className="w-full max-w-md rounded-lg border border-slate-700 bg-slate-900 p-4 flex flex-col gap-3" onClick={e=>e.stopPropagation()}>
+    <div className="num text-xl text-white">Conexión del copiloto</div>
+    <p className="text-sm text-slate-300">El Modo Simulador Local siempre está disponible. Para usar IA real, ingresa tu API Key de Anthropic: las respuestas llegan como JSON estructurado (tool calling) y generan propuestas ejecutables.</p>
+    <label className="text-sm">API Key de Anthropic<input type="password" placeholder="sk-ant-…" className={inp} value={api.key} onChange={e=>setApi({...api,key:e.target.value})}/></label>
+    <label className="text-sm">Modelo<input className={inp} value={api.model} onChange={e=>setApi({...api,model:e.target.value})}/></label>
+    <label className="text-sm flex items-center gap-2"><input type="checkbox" checked={api.on} onChange={e=>setApi({...api,on:e.target.checked})}/>Usar API de Claude (si falla, se usa el modo local)</label>
+    <p className="text-xs text-slate-500">La clave solo vive en memoria de esta sesión. En producción, enrútala por tu backend.</p>
+    <Btn on onClick={()=>setCfg(false)}>Listo</Btn>
+   </div>
+  </div>}
+ </div>);
+}
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
